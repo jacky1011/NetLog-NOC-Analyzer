@@ -1,0 +1,16 @@
+# Local environment & runtime artifacts
+.env
+*.lock
+*.log
+*.bak
+/logs/
+
+# Keep sample CSV, ignore large local runtime dumps
+*.sql.gz
+*.txt.gz
+
+# IDE / OS files
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
