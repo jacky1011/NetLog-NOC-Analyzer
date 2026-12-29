@@ -1,0 +1,19 @@
+# ============================================================================
+# /etc/logrotate.d/netlog
+# Rotate NetLog application, cron & ops logs under /var/log/netlog/
+# (Raw SyslogCatchAll-YYYY-MM-DD.txt files are archived by cli/syslog_server.php)
+# ============================================================================
+/var/log/netlog/alert_monitor.log
+/var/log/netlog/cleanup.log
+/var/log/netlog/daily_digest.log
+/var/log/netlog/partition-maint.log
+/var/log/netlog/disk-alert.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0644 www-data www-data
+}

@@ -536,6 +536,201 @@ final class SyslogRepository
     }
 
     /**
+     * คำนวณสถานะพื้นที่ Disk, ขนาดฐานข้อมูล, สถานะ Partition และพยากรณ์พื้นที่สำหรับ Retention + Buffer
+     *
+     * @return array<string, mixed>
+     */
+    public function getStorageStatus(): array
+    {
+        $retentionDays = max(1, (int) app_config('retention.keep_days', 14));
+        $bufferPct     = max(0, min(100, (int) app_config('storage.buffer_pct', 25)));
+        $warnPct       = max(1, min(99, (int) app_config('storage.warn_pct', 75)));
+        $critPct       = max(1, min(99, (int) app_config('storage.crit_pct', 85)));
+
+        $configuredMount = trim((string) app_config('storage.mount_path', ''));
+        $logDir          = (string) app_config('syslog.log_directory', APP_ROOT);
+        $diskPath        = ($configuredMount !== '' && @is_dir($configuredMount))
+            ? $configuredMount
+            : (PHP_OS_FAMILY === 'Linux' && @is_dir('/var/lib/mysql') ? '/var/lib/mysql' : (@is_dir($logDir) ? $logDir : APP_ROOT));
+
+        $diskTotal = @disk_total_space($diskPath);
+        $diskFree  = @disk_free_space($diskPath);
+        $totalBytes = ($diskTotal !== false && $diskTotal > 0) ? (int) $diskTotal : 0;
+        $freeBytes  = ($diskFree !== false && $diskFree >= 0) ? (int) $diskFree : 0;
+        $usedBytes  = max(0, $totalBytes - $freeBytes);
+        $usedPct    = $totalBytes > 0 ? round(($usedBytes / $totalBytes) * 100, 1) : 0.0;
+
+        // Database & syslog_entries size
+        $dbTotalBytes = 0;
+        $dbDataBytes  = 0;
+        $dbIndexBytes = 0;
+        $syslogBytes  = 0;
+        $syslogRows   = 0;
+        $partitions   = [];
+
+        try {
+            $dbRow = $this->pdo->query(
+                'SELECT
+                    COALESCE(SUM(DATA_LENGTH), 0) AS data_b,
+                    COALESCE(SUM(INDEX_LENGTH), 0) AS index_b
+                 FROM information_schema.TABLES
+                 WHERE TABLE_SCHEMA = DATABASE()'
+            )->fetch();
+            $dbDataBytes  = (int) ($dbRow['data_b'] ?? 0);
+            $dbIndexBytes = (int) ($dbRow['index_b'] ?? 0);
+            $dbTotalBytes = $dbDataBytes + $dbIndexBytes;
+
+            $partStmt = $this->pdo->query(
+                "SELECT
+                    PARTITION_NAME,
+                    PARTITION_DESCRIPTION,
+                    COALESCE(TABLE_ROWS, 0) AS approx_rows,
+                    COALESCE(DATA_LENGTH, 0) AS data_b,
+                    COALESCE(INDEX_LENGTH, 0) AS index_b
+                 FROM information_schema.PARTITIONS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND TABLE_NAME = 'syslog_entries'
+                 ORDER BY PARTITION_ORDINAL_POSITION ASC"
+            );
+            $partitions = $partStmt->fetchAll() ?: [];
+        } catch (\Throwable) {
+        }
+
+        $isPartitioned   = false;
+        $datedDailySizes = [];
+        $oldestDate      = null;
+        $newestDate      = null;
+        $rowsInPmax      = 0;
+
+        foreach ($partitions as $p) {
+            $pName = (string) ($p['PARTITION_NAME'] ?? '');
+            $pSize = (int) $p['data_b'] + (int) $p['index_b'];
+            $pRows = (int) $p['approx_rows'];
+            $syslogBytes += $pSize;
+            $syslogRows  += $pRows;
+
+            if ($pName !== '') {
+                $isPartitioned = true;
+            }
+            if ($pName === 'pmax') {
+                $rowsInPmax = $pRows;
+                continue;
+            }
+            if (preg_match('/^p(\d{4})(\d{2})(\d{2})$/', $pName, $m) === 1) {
+                $dStr = "{$m[1]}-{$m[2]}-{$m[3]}";
+                if ($oldestDate === null || $dStr < $oldestDate) {
+                    $oldestDate = $dStr;
+                }
+                if ($newestDate === null || $dStr > $newestDate) {
+                    $newestDate = $dStr;
+                }
+                if ($pSize > 0 && $pRows > 0) {
+                    $datedDailySizes[] = $pSize;
+                }
+            }
+        }
+
+        // Fallback if table is not yet partitioned or empty partition stats
+        $activeDays = count($datedDailySizes);
+        if ($activeDays === 0 && $syslogBytes > 0) {
+            try {
+                $spanRow = $this->pdo->query(
+                    'SELECT GREATEST(1, DATEDIFF(MAX(log_timestamp), MIN(log_timestamp)) + 1) AS active_days
+                     FROM syslog_entries'
+                )->fetch();
+                $activeDays = max(1, (int) ($spanRow['active_days'] ?? 1));
+            } catch (\Throwable) {
+                $activeDays = 1;
+            }
+            $avgDailyBytes = (int) round($syslogBytes / $activeDays);
+        } elseif ($activeDays > 0) {
+            $avgDailyBytes = (int) round(array_sum($datedDailySizes) / $activeDays);
+        } else {
+            $avgDailyBytes = 0;
+        }
+
+        $avgDailyRows      = $activeDays > 0 ? (int) round($syslogRows / $activeDays) : 0;
+        $rawRequiredBytes  = $avgDailyBytes * $retentionDays;
+        $bufferBytes       = (int) round($rawRequiredBytes * ($bufferPct / 100));
+        $requiredBytes     = $rawRequiredBytes + $bufferBytes;
+        $headroomBytes     = ($totalBytes > 0 && $requiredBytes > 0) ? ($freeBytes + $syslogBytes - $requiredBytes) : $freeBytes;
+        $projectedFreeB    = max(0, $freeBytes - max(0, $requiredBytes - $syslogBytes));
+        $daysUntilFull     = ($avgDailyBytes > 0 && $freeBytes > 0) ? round($freeBytes / $avgDailyBytes, 1) : null;
+
+        $status = 'ok';
+        $alerts = [];
+        if ($usedPct >= $critPct || ($requiredBytes > 0 && $headroomBytes < 0)) {
+            $status = 'critical';
+            if ($usedPct >= $critPct) {
+                $alerts[] = "พื้นที่ Disk ใช้งานแล้ว {$usedPct}% (เกินเกณฑ์ Critical {$critPct}%)";
+            }
+            if ($requiredBytes > 0 && $headroomBytes < 0) {
+                $alerts[] = "พื้นที่ไม่เพียงพอสำหรับเก็บ Log {$retentionDays} วัน + Buffer {$bufferPct}%";
+            }
+        } elseif ($usedPct >= $warnPct || ($daysUntilFull !== null && $daysUntilFull < $retentionDays)) {
+            $status = 'warning';
+            if ($usedPct >= $warnPct) {
+                $alerts[] = "พื้นที่ Disk ใช้งานแล้ว {$usedPct}% (เกินเกณฑ์ Warning {$warnPct}%)";
+            }
+            if ($daysUntilFull !== null && $daysUntilFull < $retentionDays) {
+                $alerts[] = "พื้นที่ว่างเหลือเพียงประมาณ {$daysUntilFull} วันตามอัตราการโตปัจจุบัน";
+            }
+        }
+
+        $toGb = static fn(int $b): float => round($b / 1073741824, 2);
+
+        return [
+            'ok'                => true,
+            'status'            => $status,
+            'alerts'            => $alerts,
+            'mount_path'        => $diskPath,
+            'disk' => [
+                'total_bytes' => $totalBytes,
+                'used_bytes'  => $usedBytes,
+                'free_bytes'  => $freeBytes,
+                'total_gb'    => $toGb($totalBytes),
+                'used_gb'     => $toGb($usedBytes),
+                'free_gb'     => $toGb($freeBytes),
+                'used_pct'    => $usedPct,
+                'warn_pct'    => $warnPct,
+                'crit_pct'    => $critPct,
+            ],
+            'database' => [
+                'total_bytes'     => $dbTotalBytes,
+                'data_bytes'      => $dbDataBytes,
+                'index_bytes'     => $dbIndexBytes,
+                'total_gb'        => $toGb($dbTotalBytes),
+                'total_mb'        => round($dbTotalBytes / 1048576, 2),
+                'syslog_bytes'    => $syslogBytes,
+                'syslog_mb'       => round($syslogBytes / 1048576, 2),
+                'syslog_gb'       => $toGb($syslogBytes),
+                'approx_rows'     => $syslogRows,
+                'partitioned'     => $isPartitioned,
+                'partition_count' => count($partitions),
+                'oldest_date'     => $oldestDate,
+                'newest_date'     => $newestDate,
+                'rows_in_pmax'    => $rowsInPmax,
+            ],
+            'forecast' => [
+                'retention_days'    => $retentionDays,
+                'buffer_pct'        => $bufferPct,
+                'active_days_seen'  => $activeDays,
+                'avg_daily_bytes'   => $avgDailyBytes,
+                'avg_daily_gb'      => round($avgDailyBytes / 1073741824, 3),
+                'avg_daily_rows'    => $avgDailyRows,
+                'required_raw_gb'   => $toGb($rawRequiredBytes),
+                'buffer_gb'         => $toGb($bufferBytes),
+                'required_total_gb' => $toGb($requiredBytes),
+                'projected_free_gb' => $toGb($projectedFreeB),
+                'headroom_gb'       => $toGb($headroomBytes),
+                'days_until_full'   => $daysUntilFull,
+                'sufficient'        => !($requiredBytes > 0 && $headroomBytes < 0),
+            ],
+            'generated_at' => date('Y-m-d H:i:s'),
+        ];
+    }
+
+    /**
      * ดึงรายชื่ออุปกรณ์ทั้งหมดที่มีในฐานข้อมูล (สำหรับ Dropdown เลือกดูรายอุปกรณ์)
      *
      * @return list<array{hostname:string,device_name:string}>

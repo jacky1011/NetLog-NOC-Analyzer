@@ -123,19 +123,20 @@ final class Auth
             return false;
         }
 
-        // Rehash อัตโนมัติหาก PHP อัปเกรดอัลกอริทึมหรือ cost
+        // Rehash อัตโนมัติหาก PHP อัปเกรดอัลกอริทึมหรือ cost (คงสถานะ must_change_password เดิมไว้)
         if (password_needs_rehash((string) $user['password_hash'], PASSWORD_DEFAULT)) {
-            $repo->updatePasswordHash((int) $user['id'], password_hash($password, PASSWORD_DEFAULT));
+            $repo->updatePasswordHash((int) $user['id'], password_hash($password, PASSWORD_DEFAULT), false);
         }
 
         session_regenerate_id(true);
 
-        $_SESSION['user_id']       = (int) $user['id'];
-        $_SESSION['username']      = (string) $user['username'];
-        $_SESSION['full_name']     = (string) $user['full_name'];
-        $_SESSION['role']          = (string) $user['role'];
-        $_SESSION['last_activity'] = time();
-        $_SESSION['csrf_token']    = bin2hex(random_bytes(32));
+        $_SESSION['user_id']              = (int) $user['id'];
+        $_SESSION['username']             = (string) $user['username'];
+        $_SESSION['full_name']            = (string) $user['full_name'];
+        $_SESSION['role']                 = (string) $user['role'];
+        $_SESSION['must_change_password'] = ((int) ($user['must_change_password'] ?? 0) === 1);
+        $_SESSION['last_activity']        = time();
+        $_SESSION['csrf_token']           = bin2hex(random_bytes(32));
 
         $repo->updateLastLogin((int) $user['id']);
 
@@ -166,22 +167,50 @@ final class Auth
         }
 
         return [
-            'id'        => (int) $_SESSION['user_id'],
-            'username'  => (string) $_SESSION['username'],
-            'full_name' => (string) $_SESSION['full_name'],
-            'role'      => (string) $_SESSION['role'],
+            'id'                   => (int) $_SESSION['user_id'],
+            'username'             => (string) $_SESSION['username'],
+            'full_name'            => (string) $_SESSION['full_name'],
+            'role'                 => (string) $_SESSION['role'],
+            'must_change_password' => !empty($_SESSION['must_change_password']),
         ];
     }
 
     /**
-     * บังคับให้ต้องเข้าสู่ระบบก่อนใช้งานหน้าเว็บ
+     * บังคับให้ต้องเข้าสู่ระบบก่อนใช้งานหน้าเว็บ และบังคับเปลี่ยนรหัสผ่านเมื่อ must_change_password = 1
      */
-    public static function requireAuth(): void
+    public static function requireAuth(bool $allowPendingPasswordChange = false): void
     {
         if (!self::check()) {
             header('Location: login.php');
             exit;
         }
+
+        if (!$allowPendingPasswordChange && !empty($_SESSION['must_change_password'])) {
+            $script = basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''));
+            if ($script !== 'change_password.php' && $script !== 'logout.php') {
+                $_SESSION['flash_warning'] = 'กรุณาเปลี่ยนรหัสผ่านเริ่มต้นก่อนเริ่มใช้งานระบบ (First-Login Security Rotation)';
+                header('Location: change_password.php');
+                exit;
+            }
+        }
+    }
+
+    /**
+     * ตรวจสอบว่าผู้ใช้ปัจจุบันถูกบังคับเปลี่ยนรหัสผ่านหรือไม่
+     */
+    public static function mustChangePassword(): bool
+    {
+        self::startSession();
+        return !empty($_SESSION['must_change_password']);
+    }
+
+    /**
+     * เคลียร์ flag บังคับเปลี่ยนรหัสผ่านใน Session หลังเปลี่ยนสำเร็จ
+     */
+    public static function clearMustChangePassword(): void
+    {
+        self::startSession();
+        $_SESSION['must_change_password'] = false;
     }
 
     /**

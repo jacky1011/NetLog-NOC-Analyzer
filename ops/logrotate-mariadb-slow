@@ -1,0 +1,21 @@
+# ============================================================================
+# /etc/logrotate.d/mariadb-slow
+# Rotate MariaDB slow query log safely without losing open file descriptors
+# ============================================================================
+/var/log/mysql/mariadb-slow.log {
+    daily
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 mysql adm
+    sharedscripts
+    postrotate
+        if test -x /usr/bin/mariadb-admin; then
+            /usr/bin/mariadb-admin --defaults-file=/etc/mysql/debian.cnf flush-logs 2>/dev/null || true
+        elif test -x /usr/bin/mysqladmin; then
+            /usr/bin/mysqladmin --defaults-file=/etc/mysql/debian.cnf flush-logs 2>/dev/null || true
+        fi
+    endscript
+}

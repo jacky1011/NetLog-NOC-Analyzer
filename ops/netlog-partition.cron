@@ -1,0 +1,8 @@
+# ============================================================================
+# /etc/cron.d/netlog-partition
+# Daily RANGE partition pre-creation & expired partition drop (daily at 01:15)
+# ============================================================================
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+
+15 1 * * * root /usr/local/bin/netlog-partition-maint.sh >> /var/log/netlog/partition-maint.log 2>&1

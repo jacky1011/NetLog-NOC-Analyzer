@@ -1,13 +1,37 @@
-# Local environment & runtime artifacts
+# Secrets & local environment configuration (NEVER commit)
 .env
-*.lock
-*.log
-*.bak
-/logs/
+.env.*
+!.env.example
 
-# Keep sample CSV, ignore large local runtime dumps
+# Dependencies
+vendor/
+node_modules/
+
+# Database dumps & real backups (keep only repo schema/template SQL files)
+*.sql
+!database/schema.sql
+!database/seed_admin.sql
+!database/01_verify_partitions.sql
+!database/02_index_audit.sql
+!database/03_safe_drop_indexes_template.sql
+!database/migration_analytics.sql
+/root/*.sql
 *.sql.gz
+*.sql.bak
+*.dump
+*.bak
+
+# Runtime logs & temp files
+/var/log/*
+/logs/
+*.log
+*.lock
 *.txt.gz
+netlog_collector_stats.json
+/tmp/
+
+# Local installer artifacts
+install_netlog.sh
 
 # IDE / OS files
 .vscode/

@@ -9,6 +9,45 @@ if (!defined('APP_ROOT')) {
     define('APP_ROOT', dirname(__DIR__));
 }
 
+// โหลดไฟล์ .env (หากมี) โดยไม่เขียนทับ Environment Variables ที่ถูกตั้งไว้แล้วจาก Apache/systemd/OS
+(static function (): void {
+    $envFile = APP_ROOT . DIRECTORY_SEPARATOR . '.env';
+    if (!is_file($envFile) || !is_readable($envFile)) {
+        return;
+    }
+
+    $lines = @file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if ($lines === false) {
+        return;
+    }
+
+    foreach ($lines as $line) {
+        $trimmed = trim($line);
+        if ($trimmed === '' || str_starts_with($trimmed, '#') || !str_contains($trimmed, '=')) {
+            continue;
+        }
+
+        [$key, $val] = explode('=', $trimmed, 2);
+        $key = trim($key);
+        $val = trim($val);
+
+        if ($key === '' || preg_match('/^[A-Z0-9_]+$/', $key) !== 1) {
+            continue;
+        }
+
+        // ตัดเครื่องหมายคำพูดครอบค่าออก (หากมี)
+        if ((str_starts_with($val, '"') && str_ends_with($val, '"'))
+            || (str_starts_with($val, "'") && str_ends_with($val, "'"))) {
+            $val = substr($val, 1, -1);
+        }
+
+        if (getenv($key) === false) {
+            putenv("{$key}={$val}");
+            $_ENV[$key] = $val;
+        }
+    }
+})();
+
 // ป้องกันการรั่วไหลของ Path / Stack Trace ฝั่ง Web Browser (เช่นบน XAMPP ที่เปิด display_errors ไว้)
 if (PHP_SAPI !== 'cli') {
     ini_set('display_errors', '0');

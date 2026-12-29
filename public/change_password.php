@@ -7,9 +7,10 @@ use App\Core\Auth;
 use App\Core\View;
 use App\Repositories\UserRepository;
 
-Auth::requireAuth();
+Auth::requireAuth(true);
 
 $currentUser = Auth::user();
+$mustRotate  = Auth::mustChangePassword();
 $pdo         = Database::getConnection();
 $userRepo    = new UserRepository($pdo);
 
@@ -42,9 +43,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['flash_error'] = 'รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านปัจจุบัน';
     } else {
         $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
-        $userRepo->updatePasswordHash((int) $userRow['id'], $newHash);
+        $userRepo->updatePasswordHash((int) $userRow['id'], $newHash, true);
+        Auth::clearMustChangePassword();
         session_regenerate_id(true);
         $_SESSION['flash_success'] = 'เปลี่ยนรหัสผ่านเรียบร้อยแล้ว';
+        if ($mustRotate) {
+            header('Location: index.php');
+            exit;
+        }
     }
 
     header('Location: change_password.php');
@@ -52,6 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $flashSuccess = Auth::pullFlash('flash_success');
+$flashWarning = Auth::pullFlash('flash_warning');
 $flashError   = Auth::pullFlash('flash_error');
 $csrfToken    = Auth::csrfToken();
 
@@ -96,6 +103,13 @@ require APP_ROOT . '/src/Views/layout/header.php';
             </div>
 
             <div class="card-body p-4">
+                <?php if ($mustRotate || $flashWarning !== null): ?>
+                    <div class="alert alert-warning small py-2" role="alert">
+                        <i class="bi bi-shield-exclamation me-1"></i>
+                        <?= View::e($flashWarning ?? 'บัญชีนี้ใช้รหัสผ่านเริ่มต้น กรุณาเปลี่ยนรหัสผ่านใหม่ทันทีเพื่อความปลอดภัยก่อนเริ่มใช้งานระบบ') ?>
+                    </div>
+                <?php endif; ?>
+
                 <?php if ($flashSuccess !== null): ?>
                     <div class="alert alert-success alert-dismissible fade show small py-2" role="alert">
                         <i class="bi bi-check-circle me-1"></i> <?= View::e($flashSuccess) ?>

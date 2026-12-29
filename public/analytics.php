@@ -77,6 +77,7 @@ $topUsers      = $syslogRepo->getTopUsersUsage($hours, $sortBy, 20, $eventTypeFi
 $topServices   = $syslogRepo->getTopAppServicesUsage($hours, $sortBy, 10, $eventTypeFilter, $searchQuery, $deviceFilter);
 $topCountries  = $syslogRepo->getTopCountriesUsage($hours, $sortBy, 10, $eventTypeFilter, $searchQuery, $deviceFilter);
 $topPorts      = $syslogRepo->getTopPortsUsage($hours, $sortBy, 20, $eventTypeFilter, $searchQuery, $deviceFilter);
+$storageStatus = $syslogRepo->getStorageStatus();
 
 $knownPorts = [
     20    => 'FTP Data',
@@ -880,6 +881,26 @@ require APP_ROOT . '/src/Views/layout/header.php';
                 </table>
             </div>
         </div>
+    </div>
+</div>
+
+<!-- Storage & Partition Retention Quick Strip -->
+<div class="alert alert-secondary d-flex flex-wrap justify-content-between align-items-center gap-2 py-2 px-3 mb-4 small" role="status">
+    <div>
+        <i class="bi bi-hdd-stack me-1 text-primary"></i>
+        <strong>Storage:</strong>
+        Free <span class="font-monospace"><?= number_format((float) $storageStatus['disk']['free_gb'], 2) ?> GB</span>
+        / <?= number_format((float) $storageStatus['disk']['total_gb'], 2) ?> GB
+        (<?= number_format((float) $storageStatus['disk']['used_pct'], 1) ?>% used)
+        &middot; <strong>Forecast (<?= (int) $storageStatus['forecast']['retention_days'] ?>d + <?= (int) $storageStatus['forecast']['buffer_pct'] ?>%):</strong>
+        <span class="font-monospace"><?= number_format((float) $storageStatus['forecast']['required_total_gb'], 2) ?> GB</span>
+        <?php if (!empty($storageStatus['database']['partitioned'])): ?>
+            &middot; <span class="badge bg-info-subtle text-info-emphasis"><?= (int) $storageStatus['database']['partition_count'] ?> Partitions</span>
+        <?php endif; ?>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="api/storage-status.php" target="_blank" class="btn btn-sm btn-outline-secondary py-0 px-2">JSON API</a>
+        <a href="index.php" class="btn btn-sm btn-outline-primary py-0 px-2">Dashboard</a>
     </div>
 </div>
 

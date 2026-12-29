@@ -1,6 +1,7 @@
 -- ============================================================================
--- Network Log Analyzer & Dashboard - Database Schema
--- Compatible with MySQL 8.0+ / MariaDB 10.6+ (InnoDB / utf8mb4)
+-- Network Log Analyzer & Dashboard - Database Schema (GitHub Ready)
+-- Compatible with MariaDB 10.11+ / MySQL 8.0+ (InnoDB / utf8mb4)
+-- Preserves daily RANGE partitioning on syslog_entries by TO_DAYS(log_timestamp)
 -- ============================================================================
 
 CREATE DATABASE IF NOT EXISTS `network_log_analyzer`
@@ -10,8 +11,10 @@ CREATE DATABASE IF NOT EXISTS `network_log_analyzer`
 USE `network_log_analyzer`;
 
 -- ----------------------------------------------------------------------------
--- 1. syslog_entries: เก็บรายการ Log จาก SolarWinds Kiwi Syslog Server
---    ออกแบบ Index รองรับข้อมูลขนาดใหญ่ (หลักล้านแถว) ทั้งการค้นหาและ Alert
+-- 1. syslog_entries: Daily RANGE partitioned table for high-volume syslog ingestion
+--    NOTE: Every PRIMARY / UNIQUE key on a partitioned table MUST include log_timestamp.
+--    ops/netlog-partition-maint.sh keeps future pYYYYMMDD partitions created and drops
+--    expired partitions older than NETLOG_RETENTION_DAYS instantaneously (zero table lock).
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `syslog_entries` (
     `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -30,7 +33,7 @@ CREATE TABLE IF NOT EXISTS `syslog_entries` (
     `event_type`    VARCHAR(50)     NULL DEFAULT 'GENERAL',
     `message`       TEXT            NOT NULL,
     `created_at`    TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
+    PRIMARY KEY (`id`, `log_timestamp`),
     INDEX `idx_log_timestamp` (`log_timestamp`),
     INDEX `idx_hostname` (`hostname`),
     INDEX `idx_device_name` (`device_name`),
@@ -46,11 +49,17 @@ CREATE TABLE IF NOT EXISTS `syslog_entries` (
     INDEX `idx_event_time_ip` (`event_type`, `log_timestamp`, `src_ip`),
     INDEX `idx_priority_time` (`priority`, `log_timestamp`),
     INDEX `idx_host_time` (`hostname`, `log_timestamp`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+PARTITION BY RANGE (TO_DAYS(`log_timestamp`)) (
+    PARTITION `p_init` VALUES LESS THAN (TO_DAYS('2026-01-01')),
+    PARTITION `p20261229` VALUES LESS THAN (TO_DAYS('2026-12-30')),
+    PARTITION `p20261230` VALUES LESS THAN (TO_DAYS('2026-12-31')),
+    PARTITION `p20261231` VALUES LESS THAN (TO_DAYS('2027-01-01')),
+    PARTITION `pmax` VALUES LESS THAN MAXVALUE
+);
 
 -- ----------------------------------------------------------------------------
--- 2. import_state: เก็บชื่อไฟล์และ byte offset ล่าสุดที่อ่านค้างไว้
---    ป้องกันการนำเข้าซ้ำ และรองรับการอ่านต่อแบบ Streaming (fopen/fseek/fgets)
+-- 2. import_state: File offset tracking for streaming CSV/TXT imports
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `import_state` (
     `id`               INT UNSIGNED    NOT NULL AUTO_INCREMENT,
@@ -66,7 +75,7 @@ CREATE TABLE IF NOT EXISTS `import_state` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 3. alert_rules: เก็บเงื่อนไขแจ้งเตือนความผิดปกติใน Log
+-- 3. alert_rules: Anomaly detection rules for cli/alert_monitor.php
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `alert_rules` (
     `id`                  INT UNSIGNED                       NOT NULL AUTO_INCREMENT,
@@ -87,7 +96,7 @@ CREATE TABLE IF NOT EXISTS `alert_rules` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 4. alert_history: เก็บประวัติการแจ้งเตือนและใช้ควบคุม Cooldown กันสแปมซ้ำ
+-- 4. alert_history: Alert log & cooldown deduplication
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `alert_history` (
     `id`              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -106,24 +115,24 @@ CREATE TABLE IF NOT EXISTS `alert_history` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 5. users: บัญชีผู้ดูแลระบบสำหรับเข้าใช้งาน Dashboard
---    สร้างบัญชีแรกด้วยคำสั่ง: php cli/create_admin.php
+-- 5. users: Operator & admin accounts (with first-login password rotation flag)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `users` (
-    `id`            INT UNSIGNED             NOT NULL AUTO_INCREMENT,
-    `username`      VARCHAR(50)              NOT NULL,
-    `password_hash` VARCHAR(255)             NOT NULL,
-    `full_name`     VARCHAR(100)             NOT NULL,
-    `role`          ENUM('admin', 'viewer')  NOT NULL DEFAULT 'admin',
-    `is_active`     TINYINT(1)               NOT NULL DEFAULT 1,
-    `last_login_at` DATETIME                 NULL DEFAULT NULL,
-    `created_at`    TIMESTAMP                NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `id`                   INT UNSIGNED             NOT NULL AUTO_INCREMENT,
+    `username`             VARCHAR(50)              NOT NULL,
+    `password_hash`        VARCHAR(255)             NOT NULL,
+    `full_name`            VARCHAR(100)             NOT NULL,
+    `role`                 ENUM('admin', 'viewer')  NOT NULL DEFAULT 'admin',
+    `is_active`            TINYINT(1)               NOT NULL DEFAULT 1,
+    `must_change_password` TINYINT(1)               NOT NULL DEFAULT 0,
+    `last_login_at`        DATETIME                 NULL DEFAULT NULL,
+    `created_at`           TIMESTAMP                NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 6. app_settings: เก็บการตั้งค่าระบบที่แอดมินแก้ไขผ่านหน้าเว็บ (Override config/app.php)
+-- 6. app_settings: Runtime settings managed via Admin Settings UI
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `app_settings` (
     `setting_key`   VARCHAR(100) NOT NULL,
@@ -134,7 +143,7 @@ CREATE TABLE IF NOT EXISTS `app_settings` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 7. login_attempts: บันทึกความพยายามเข้าสู่ระบบที่ล้มเหลวเพื่อป้องกัน Brute-Force
+-- 7. login_attempts: Failed login tracking for brute-force rate limiting
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `login_attempts` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -146,7 +155,7 @@ CREATE TABLE IF NOT EXISTS `login_attempts` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- Seed กฎแจ้งเตือนมาตรฐาน (รันซ้ำได้ปลอดภัยหากตารางยังว่างอยู่)
+-- Seed default alert rules (idempotent)
 -- ----------------------------------------------------------------------------
 INSERT INTO `alert_rules`
     (`rule_name`, `keyword`, `event_type`, `severity_filter`, `threshold_count`, `time_window_minutes`, `group_by_field`, `cooldown_minutes`, `is_active`)

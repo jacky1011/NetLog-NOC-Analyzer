@@ -1,0 +1,8 @@
+# ============================================================================
+# /etc/cron.d/netlog-disk-alert
+# Disk-space monitoring & Telegram alert check (every 15 minutes)
+# ============================================================================
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+
+*/15 * * * * root /usr/local/bin/netlog-disk-alert.sh >> /var/log/netlog/disk-alert.log 2>&1

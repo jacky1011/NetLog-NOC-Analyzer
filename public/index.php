@@ -44,6 +44,7 @@ $topErrorHosts  = $syslogRepo->getTopErrorHosts($hours, 10, $ipQuery, $eventType
 $topErrorIps    = $syslogRepo->getTopErrorSourceIps($hours, 10, $ipQuery, $eventTypeFilter, $deviceFilter);
 $recentEvents   = $syslogRepo->getRecentCriticalEvents($hasActiveFilter ? 20 : 10, $ipQuery, $hours, $eventTypeFilter, $deviceFilter);
 $importStates   = $syslogRepo->getRecentImportStates(5);
+$storageStatus  = $syslogRepo->getStorageStatus();
 
 $maxHostErrors = !empty($topErrorHosts) ? max(1, (int) $topErrorHosts[0]['error_count']) : 1;
 $maxIpErrors   = !empty($topErrorIps) ? max(1, (int) $topErrorIps[0]['incident_count']) : 1;
@@ -250,6 +251,61 @@ $extraScripts = <<<HTML
 
     document.addEventListener('DOMContentLoaded', buildCharts);
     window.addEventListener('netlog:theme-changed', buildCharts);
+
+    // Storage & 14-Day Forecast live refresh via api/storage-status.php
+    function formatGb(val) {
+        return Number(val || 0).toFixed(2) + ' GB';
+    }
+
+    async function refreshStorageCard() {
+        const btn = document.getElementById('refreshStorageBtn');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await fetch('api/storage-status.php', { credentials: 'same-origin' });
+            if (!res.ok) return;
+            const st = await res.json();
+            if (!st || !st.ok) return;
+
+            const badge = document.getElementById('storageStatusBadge');
+            if (badge) {
+                const map = {
+                    ok: ['text-bg-success', 'Healthy'],
+                    warning: ['text-bg-warning', 'Warning'],
+                    critical: ['text-bg-danger', 'Critical']
+                };
+                const [cls, txt] = map[st.status] || ['text-bg-secondary', 'Unknown'];
+                badge.className = 'badge ' + cls;
+                badge.textContent = txt;
+            }
+
+            const usedPct = Number(st.disk.used_pct || 0);
+            const bar = document.getElementById('storageProgressBar');
+            if (bar) {
+                bar.style.width = Math.min(100, usedPct) + '%';
+                bar.className = 'progress-bar ' + (usedPct >= st.disk.crit_pct ? 'bg-danger' : (usedPct >= st.disk.warn_pct ? 'bg-warning' : 'bg-success'));
+            }
+
+            const setText = (id, text) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = text;
+            };
+            setText('storageUsedText', formatGb(st.disk.used_gb) + ' / ' + formatGb(st.disk.total_gb) + ' (' + usedPct.toFixed(1) + '%)');
+            setText('storageFreeText', formatGb(st.disk.free_gb));
+            setText('storageDbText', formatGb(st.database.total_gb) + ' (' + Number(st.database.approx_rows || 0).toLocaleString() + ' rows)');
+            setText('storageRateText', Number(st.forecast.avg_daily_gb || 0).toFixed(3) + ' GB/day');
+            setText('storageReqText', formatGb(st.forecast.required_total_gb) + ' (' + st.forecast.retention_days + 'd + ' + st.forecast.buffer_pct + '%)');
+            setText('storageDaysText', st.forecast.days_until_full === null ? 'N/A' : st.forecast.days_until_full + ' days');
+            setText('storageUpdatedText', 'Updated ' + st.generated_at);
+        } catch (_e) {
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        const btn = document.getElementById('refreshStorageBtn');
+        if (btn) btn.addEventListener('click', refreshStorageCard);
+    });
 })();
 </script>
 HTML;
@@ -429,6 +485,98 @@ require APP_ROOT . '/src/Views/layout/header.php';
                 <span class="kpi-icon bg-info-subtle text-info">
                     <i class="bi bi-hdd-network"></i>
                 </span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Server Storage & Retention Forecast Card -->
+<?php
+$stDisk = $storageStatus['disk'];
+$stDb   = $storageStatus['database'];
+$stFc   = $storageStatus['forecast'];
+$stBadgeMap = [
+    'ok'       => ['text-bg-success', 'Healthy'],
+    'warning'  => ['text-bg-warning', 'Warning'],
+    'critical' => ['text-bg-danger', 'Critical'],
+];
+[$stBadgeCls, $stBadgeTxt] = $stBadgeMap[$storageStatus['status']] ?? ['text-bg-secondary', 'Unknown'];
+$stBarCls = $stDisk['used_pct'] >= $stDisk['crit_pct']
+    ? 'bg-danger'
+    : ($stDisk['used_pct'] >= $stDisk['warn_pct'] ? 'bg-warning' : 'bg-success');
+?>
+<div class="card shadow-sm mb-4">
+    <div class="card-header bg-transparent d-flex flex-wrap justify-content-between align-items-center gap-2 py-2">
+        <div class="d-flex align-items-center gap-2">
+            <h2 class="h6 fw-semibold mb-0">
+                <i class="bi bi-hdd-stack me-1 text-primary"></i>
+                Server Storage &amp; <?= (int) $stFc['retention_days'] ?>-Day Retention Forecast
+            </h2>
+            <span id="storageStatusBadge" class="badge <?= View::e($stBadgeCls) ?>"><?= View::e($stBadgeTxt) ?></span>
+            <?php if (!empty($stDb['partitioned'])): ?>
+                <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">
+                    RANGE Partitioned (<?= (int) $stDb['partition_count'] ?> parts)
+                </span>
+            <?php endif; ?>
+        </div>
+        <div class="d-flex align-items-center gap-2 small text-body-secondary">
+            <span id="storageUpdatedText">Updated <?= View::e((string) $storageStatus['generated_at']) ?></span>
+            <button type="button" id="refreshStorageBtn" class="btn btn-sm btn-outline-secondary py-0 px-2" title="Refresh via api/storage-status.php">
+                <i class="bi bi-arrow-clockwise"></i>
+            </button>
+        </div>
+    </div>
+    <div class="card-body py-3">
+        <?php if (!empty($storageStatus['alerts'])): ?>
+            <div class="alert alert-<?= $storageStatus['status'] === 'critical' ? 'danger' : 'warning' ?> small py-2 mb-3">
+                <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                <?= View::e(implode(' • ', (array) $storageStatus['alerts'])) ?>
+            </div>
+        <?php endif; ?>
+
+        <div class="row g-3 align-items-center">
+            <div class="col-12 col-lg-4">
+                <div class="d-flex justify-content-between small mb-1">
+                    <span class="text-body-secondary">Disk Usage (<code><?= View::e((string) $storageStatus['mount_path']) ?></code>)</span>
+                    <span id="storageUsedText" class="fw-semibold font-monospace">
+                        <?= number_format((float) $stDisk['used_gb'], 2) ?> GB / <?= number_format((float) $stDisk['total_gb'], 2) ?> GB (<?= number_format((float) $stDisk['used_pct'], 1) ?>%)
+                    </span>
+                </div>
+                <div class="progress" style="height: 8px;">
+                    <div id="storageProgressBar" class="progress-bar <?= $stBarCls ?>" style="width: <?= min(100, (float) $stDisk['used_pct']) ?>%"></div>
+                </div>
+                <div class="small text-body-secondary mt-1">
+                    Free: <strong id="storageFreeText" class="font-monospace"><?= number_format((float) $stDisk['free_gb'], 2) ?> GB</strong>
+                    &middot; Warn <?= (int) $stDisk['warn_pct'] ?>% / Crit <?= (int) $stDisk['crit_pct'] ?>%
+                </div>
+            </div>
+
+            <div class="col-6 col-md-3 col-lg-2">
+                <div class="small text-body-secondary">DB Size</div>
+                <div id="storageDbText" class="fw-semibold font-monospace small">
+                    <?= number_format((float) $stDb['total_gb'], 2) ?> GB (<?= number_format((int) $stDb['approx_rows']) ?> rows)
+                </div>
+            </div>
+
+            <div class="col-6 col-md-3 col-lg-2">
+                <div class="small text-body-secondary">Daily Growth</div>
+                <div id="storageRateText" class="fw-semibold font-monospace small">
+                    <?= number_format((float) $stFc['avg_daily_gb'], 3) ?> GB/day
+                </div>
+            </div>
+
+            <div class="col-6 col-md-3 col-lg-2">
+                <div class="small text-body-secondary">Required (<?= (int) $stFc['retention_days'] ?>d + <?= (int) $stFc['buffer_pct'] ?>%)</div>
+                <div id="storageReqText" class="fw-semibold font-monospace small">
+                    <?= number_format((float) $stFc['required_total_gb'], 2) ?> GB (<?= (int) $stFc['retention_days'] ?>d + <?= (int) $stFc['buffer_pct'] ?>%)
+                </div>
+            </div>
+
+            <div class="col-6 col-md-3 col-lg-2">
+                <div class="small text-body-secondary">Est. Days Until Full</div>
+                <div id="storageDaysText" class="fw-semibold font-monospace small">
+                    <?= $stFc['days_until_full'] === null ? 'N/A' : View::e($stFc['days_until_full'] . ' days') ?>
+                </div>
             </div>
         </div>
     </div>

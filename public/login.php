@@ -14,16 +14,26 @@ if (Auth::check()) {
     exit;
 }
 
-$error       = Auth::pullFlash('flash_error');
-$infoNotice  = null;
-$usernameVal = '';
+$error             = Auth::pullFlash('flash_error');
+$infoNotice        = null;
+$freshInstallUser  = null;
+$usernameVal       = '';
 
 try {
     $pdo      = Database::getConnection();
     $userRepo = new UserRepository($pdo);
 
     if ($userRepo->countUsers() === 0) {
-        $infoNotice = 'ยังไม่มีบัญชีผู้ดูแลระบบในฐานข้อมูล กรุณารันคำสั่ง php cli/create_admin.php เพื่อสร้างบัญชีแอดมินแรก';
+        $infoNotice = 'ยังไม่มีบัญชีผู้ดูแลระบบในฐานข้อมูล กรุณารัน sudo bash install.sh หรือ php cli/create_admin.php เพื่อสร้างบัญชีแอดมินแรก';
+    } else {
+        // แสดงสรุปเฉพาะโหมดติดตั้งใหม่ (เมื่อบัญชีแอดมินยังถูกตั้ง must_change_password = 1)
+        // หมายเหตุ: ไม่แสดงรหัสผ่านจริงในหน้า HTML เพื่อความปลอดภัย
+        $freshRow = $pdo->query(
+            "SELECT username FROM users WHERE role = 'admin' AND is_active = 1 AND must_change_password = 1 ORDER BY id ASC LIMIT 1"
+        )->fetch();
+        if (is_array($freshRow) && !empty($freshRow['username'])) {
+            $freshInstallUser = (string) $freshRow['username'];
+        }
     }
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -86,6 +96,19 @@ $csrfToken = Auth::csrfToken();
                 <i class="bi bi-sun-fill" id="themeToggleIcon"></i>
             </button>
         </div>
+
+        <?php if ($freshInstallUser !== null): ?>
+            <div class="alert alert-warning small py-2" role="alert">
+                <div class="fw-semibold mb-1">
+                    <i class="bi bi-stars me-1"></i> โหมดติดตั้งใหม่ (Fresh Install Setup)
+                </div>
+                <div>
+                    บัญชีผู้ดูแลระบบเริ่มต้น: <code><?= View::e($freshInstallUser) ?></code><br>
+                    ใช้รหัสผ่านเริ่มต้นที่กำหนดไว้ใน <code>.env</code> หรือที่แสดงตอนรัน <code>install.sh</code> —
+                    <strong>ระบบจะบังคับเปลี่ยนรหัสผ่านทันทีหลังเข้าสู่ระบบครั้งแรก</strong>
+                </div>
+            </div>
+        <?php endif; ?>
 
         <?php if ($infoNotice !== null): ?>
             <div class="alert alert-info small py-2" role="alert">

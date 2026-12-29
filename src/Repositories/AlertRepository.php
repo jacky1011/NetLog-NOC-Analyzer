@@ -166,14 +166,20 @@ final class AlertRepository
             return [];
         }
 
-        // ดึงข้อความตัวอย่างจากรายการล่าสุด (latest_id) เพื่อแนบในแจ้งเตือน
+        // ดึงข้อความตัวอย่างจากรายการล่าสุด (latest_id) พร้อมเงื่อนไข log_timestamp เพื่อให้ Partition Pruning ทำงาน
         $sampleStmt = $this->pdo->prepare(
-            'SELECT hostname, src_ip, message, log_timestamp FROM syslog_entries WHERE id = :id LIMIT 1'
+            'SELECT hostname, src_ip, message, log_timestamp
+             FROM syslog_entries
+             WHERE id = :id AND log_timestamp >= :since
+             LIMIT 1'
         );
 
         $results = [];
         foreach ($matches as $m) {
-            $sampleStmt->execute([':id' => (int) $m['latest_id']]);
+            $sampleStmt->execute([
+                ':id'    => (int) $m['latest_id'],
+                ':since' => $since,
+            ]);
             $sample = $sampleStmt->fetch() ?: [];
 
             $results[] = [

@@ -20,11 +20,12 @@ require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATO
 
 use App\Repositories\UserRepository;
 
-$options  = getopt('', ['username::', 'password::', 'name::', 'role::']);
-$username = isset($options['username']) && is_string($options['username']) ? trim($options['username']) : '';
-$password = isset($options['password']) && is_string($options['password']) ? $options['password'] : '';
-$fullName = isset($options['name']) && is_string($options['name']) ? trim($options['name']) : '';
-$role     = isset($options['role']) && in_array($options['role'], ['admin', 'viewer'], true) ? $options['role'] : 'admin';
+$options    = getopt('', ['username::', 'password::', 'name::', 'role::', 'must-change']);
+$username   = isset($options['username']) && is_string($options['username']) ? trim($options['username']) : '';
+$password   = isset($options['password']) && is_string($options['password']) ? $options['password'] : '';
+$fullName   = isset($options['name']) && is_string($options['name']) ? trim($options['name']) : '';
+$role       = isset($options['role']) && in_array($options['role'], ['admin', 'viewer'], true) ? $options['role'] : 'admin';
+$mustChange = array_key_exists('must-change', $options);
 
 if ($username === '') {
     echo 'Username (default: admin): ';
@@ -58,7 +59,7 @@ try {
     $repo = new UserRepository($pdo);
     $hash = password_hash($password, PASSWORD_DEFAULT);
 
-    $userId = $repo->upsertAdmin($username, $hash, $fullName, $role);
+    $userId = $repo->upsertAdmin($username, $hash, $fullName, $role, $mustChange);
 
     echo "SUCCESS: User '{$username}' (ID: {$userId}, Role: {$role}) is ready.\n";
     echo "You can now sign in at /public/login.php\n";

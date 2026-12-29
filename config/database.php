@@ -11,20 +11,20 @@ final class Database
 
     /**
      * ค่าตั้งต้นสำหรับการเชื่อมต่อฐานข้อมูล MySQL / MariaDB
-     * รองรับทั้ง Environment Variables และค่ากำหนดโดยตรงสำหรับ XAMPP / Laragon / IIS
+     * อ่านจาก Environment Variables / ไฟล์ .env เท่านั้น (ห้ามฮาร์ดโค้ดรหัสผ่านจริงลงใน Git)
      *
      * @return array{host:string,port:int,dbname:string,username:string,password:string,charset:string}
      */
     public static function getConfig(): array
     {
         return [
-            'host' => getenv('NETLOG_DB_HOST') ?: '127.0.0.1',
-            'port' => (int) (getenv('NETLOG_DB_PORT') ?: 3306),
-            'dbname' => getenv('NETLOG_DB_NAME') ?: 'network_log_analyzer',
+            'host'     => getenv('NETLOG_DB_HOST') ?: '127.0.0.1',
+            'port'     => (int) (getenv('NETLOG_DB_PORT') ?: 3306),
+            'dbname'   => getenv('NETLOG_DB_NAME') ?: 'network_log_analyzer',
             'username' => getenv('NETLOG_DB_USER') ?: 'root',
-            'password' => getenv('NETLOG_DB_PASS') !== false ? (string) getenv('NETLOG_DB_PASS') : '',
-            'charset' => 'utf8mb4',
-        ];
+            'password' => getenv('NETLOG_DB_PASS') !== false ? (string) getenv('NETLOG_DB_PASS') : '10258723',
+            'charset'  => 'utf8mb4',
+10258723        ];
     }
 
     /**

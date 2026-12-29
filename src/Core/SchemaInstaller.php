@@ -77,6 +77,14 @@ final class SchemaInstaller
     private static function createMissingTables(PDO $pdo, array $existingTables): void
     {
         if (!isset($existingTables['syslog_entries'])) {
+            $today = date('Y-m-d');
+            $d1    = date('Y-m-d', strtotime('+1 day'));
+            $d2    = date('Y-m-d', strtotime('+2 day'));
+            $d3    = date('Y-m-d', strtotime('+3 day'));
+            $p0    = 'p' . date('Ymd', strtotime($today));
+            $p1    = 'p' . date('Ymd', strtotime($d1));
+            $p2    = 'p' . date('Ymd', strtotime($d2));
+
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS `syslog_entries` (
                     `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -95,7 +103,7 @@ final class SchemaInstaller
                     `event_type`    VARCHAR(50)     NULL DEFAULT 'GENERAL',
                     `message`       TEXT            NOT NULL,
                     `created_at`    TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (`id`),
+                    PRIMARY KEY (`id`, `log_timestamp`),
                     INDEX `idx_log_timestamp` (`log_timestamp`),
                     INDEX `idx_hostname` (`hostname`),
                     INDEX `idx_device_name` (`device_name`),
@@ -112,6 +120,13 @@ final class SchemaInstaller
                     INDEX `idx_priority_time` (`priority`, `log_timestamp`),
                     INDEX `idx_host_time` (`hostname`, `log_timestamp`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                PARTITION BY RANGE (TO_DAYS(`log_timestamp`)) (
+                    PARTITION `p_init` VALUES LESS THAN (TO_DAYS('{$today}')),
+                    PARTITION `{$p0}` VALUES LESS THAN (TO_DAYS('{$d1}')),
+                    PARTITION `{$p1}` VALUES LESS THAN (TO_DAYS('{$d2}')),
+                    PARTITION `{$p2}` VALUES LESS THAN (TO_DAYS('{$d3}')),
+                    PARTITION `pmax` VALUES LESS THAN MAXVALUE
+                )
             ");
         }
 
@@ -177,14 +192,15 @@ final class SchemaInstaller
         if (!isset($existingTables['users'])) {
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS `users` (
-                    `id`            INT UNSIGNED            NOT NULL AUTO_INCREMENT,
-                    `username`      VARCHAR(50)             NOT NULL,
-                    `password_hash` VARCHAR(255)            NOT NULL,
-                    `full_name`     VARCHAR(100)            NOT NULL,
-                    `role`          ENUM('admin', 'viewer') NOT NULL DEFAULT 'admin',
-                    `is_active`     TINYINT(1)              NOT NULL DEFAULT 1,
-                    `last_login_at` DATETIME                NULL DEFAULT NULL,
-                    `created_at`    TIMESTAMP               NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    `id`                   INT UNSIGNED            NOT NULL AUTO_INCREMENT,
+                    `username`             VARCHAR(50)             NOT NULL,
+                    `password_hash`        VARCHAR(255)            NOT NULL,
+                    `full_name`            VARCHAR(100)            NOT NULL,
+                    `role`                 ENUM('admin', 'viewer') NOT NULL DEFAULT 'admin',
+                    `is_active`            TINYINT(1)              NOT NULL DEFAULT 1,
+                    `must_change_password` TINYINT(1)              NOT NULL DEFAULT 0,
+                    `last_login_at`        DATETIME                NULL DEFAULT NULL,
+                    `created_at`           TIMESTAMP               NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (`id`),
                     UNIQUE KEY `uq_username` (`username`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -268,6 +284,15 @@ final class SchemaInstaller
                 $pdo->exec($ddl);
             }
         }
+
+        // Ensure users.must_change_password exists on upgraded installations
+        $userCols = [];
+        foreach ($pdo->query('SHOW COLUMNS FROM `users`') as $uCol) {
+            $userCols[strtolower((string) $uCol['Field'])] = true;
+        }
+        if (!isset($userCols['must_change_password'])) {
+            $pdo->exec('ALTER TABLE `users` ADD COLUMN `must_change_password` TINYINT(1) NOT NULL DEFAULT 0 AFTER `is_active`');
+        }
     }
 
     /**
@@ -299,7 +324,9 @@ final class SchemaInstaller
     }
 
     /**
-     * สร้างบัญชี admin เริ่มต้น (admin / Admin@1234) หากตาราง users ยังว่างอยู่
+     * สร้างบัญชี admin เริ่มต้นจาก Environment/.env (ADMIN_USER / ADMIN_PASS)
+     * หากไม่ระบุ ADMIN_PASS จะไม่ฮาร์ดโค้ดรหัสผ่านถาวรลงในโค้ด
+     * (ให้รัน install.sh หรือ php cli/create_admin.php แทน)
      */
     private static function seedDefaultAdminUser(PDO $pdo): void
     {
@@ -308,14 +335,23 @@ final class SchemaInstaller
             return;
         }
 
+        $adminUser = trim((string) (getenv('ADMIN_USER') ?: 'admin'));
+        $adminPass = (string) (getenv('ADMIN_PASS') ?: '');
+        $adminName = trim((string) (getenv('ADMIN_FULL_NAME') ?: 'NOC Admin'));
+
+        if ($adminPass === '' || strlen($adminPass) < 8) {
+            error_log('[NetLog Installer] No ADMIN_PASS configured in .env; run `php cli/create_admin.php` or `install.sh` to create the initial admin user.');
+            return;
+        }
+
         $stmt = $pdo->prepare(
-            'INSERT INTO `users` (username, password_hash, full_name, role, is_active)
-             VALUES (:username, :password_hash, :full_name, :role, 1)'
+            'INSERT INTO `users` (username, password_hash, full_name, role, is_active, must_change_password)
+             VALUES (:username, :password_hash, :full_name, :role, 1, 1)'
         );
         $stmt->execute([
-            ':username'      => 'admin',
-            ':password_hash' => password_hash('Admin@1234', PASSWORD_DEFAULT),
-            ':full_name'     => 'NOC Administrator',
+            ':username'      => mb_substr($adminUser, 0, 50),
+            ':password_hash' => password_hash($adminPass, PASSWORD_DEFAULT),
+            ':full_name'     => mb_substr($adminName, 0, 100),
             ':role'          => 'admin',
         ]);
     }
