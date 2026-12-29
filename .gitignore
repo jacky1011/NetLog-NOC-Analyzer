@@ -38,3 +38,6 @@ install_netlog.sh
 .idea/
 Thumbs.db
 .DS_Store
+
+Screenshot*.png
+*.png
